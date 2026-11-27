@@ -4,31 +4,29 @@ SHELL := /bin/bash
 
 # Options
 LOCALE    ?= en
-# Cross-lingual vocab fallback: concepts present in the FALLBACK_LOCALE corpus
-# (default en) are kept in the $(LOCALE) vocabulary with their fr/mul labels even
-# when no $(LOCALE) document exists (they stay untrained). Set to empty to disable:
-#   make data LOCALE=fr FALLBACK_LOCALE=
-FALLBACK_LOCALE ?= en
+# Cross-lingual vocab fallback (internal constant; edit here to change or set
+# empty to disable): concepts present in the FALLBACK_LOCALE corpus (default en)
+# are kept in the $(LOCALE) vocabulary with their fr/mul labels even when no
+# $(LOCALE) document exists (they stay untrained).
+FALLBACK_LOCALE := en
 # Add paragraph-link QIDs to each document's subjects array as bare Wikidata
 # URIs (no labels) — cross-subject gold labels for vocab concepts mentioned in
 # the text. Off by default: orthogonal to the vocab itself. Set to true to
 # enrich training data; concepts without $(LOCALE) sitelinks stay untrained.
 LINK_SUBJECTS ?= false
-BACKEND   ?= mllm
+# Annif backend for core/class/occupation projects (internal constant; edit
+# here to switch, eg. to omikuji). Uncovered projects are always zero-shot yake.
+BACKEND   := mllm
 RUN_DATE  ?= $(shell date +%Y%m%d)
 VOCAB_URI := https://wikicore.ca/$(RUN_DATE)
 # Union of locales to scan for sitelinks; sort dedupes when FALLBACK == LOCALE
 space := $(empty) $(empty)
 SITE_LOCALES := $(if $(FALLBACK_LOCALE),$(subst $(space),|,$(sort $(FALLBACK_LOCALE) $(LOCALE))),$(LOCALE))
-# Published Content File Export to use: the 1st of the RUN_DATE month, so a
-# RUN_DATE mid-month points at an export that may not be published yet
-# (published ~7 days after the 1st). Override to pin one, eg.:
-#   make download EXPORT_DATE=2026-11-01
-EXPORT_DATE ?= $(shell echo $(RUN_DATE) | awk '{print substr($$0,1,4)"-"substr($$0,5,2)"-01"}')
 
 # Paths
 ROOT_DIR         := $(PWD)
-ANNIF            ?= $(ROOT_DIR)/../Annif.nosync/.venv/bin/annif
+# Annif executable (internal constant; edit here if the Annif venv lives elsewhere)
+ANNIF            := $(ROOT_DIR)/../Annif.nosync/.venv/bin/annif
 SOURCE_DIR       := $(ROOT_DIR)/source.nosync
 WORK_DIR         := $(ROOT_DIR)/working.nosync
 OUT_DIR          := $(ROOT_DIR)/wikicore-$(RUN_DATE)-$(LOCALE)
@@ -41,29 +39,26 @@ CLASS_FILES      := $(wildcard $(ROOT_DIR)/class/*.tsv)
 #   make data LOCALE=fr WIKIDATA_GZ=$(SOURCE_DIR)/wikidata-<date>-all.nt.gz
 # NB: truthy dumps (wikidata-<date>-truthy-BETA.nt.gz) contain NO Wikipedia
 # sitelinks and will yield an empty sitelinks map / corpus.
-WIKIDATA_GZ      ?= $(SOURCE_DIR)/wikidata-20260824-all-BETA.nt.gz
+WIKIDATA_GZ      ?= $(SOURCE_DIR)/latest-all.nt.gz
 
 # Wikipedia dumps: new-style MediaWiki Content File Exports, one *directory* of
 # standalone part XML files per wiki & date (legacy single-file dumps sunset 2027-01):
 #   https://dumps.wikimedia.org/other/mediawiki_content_current/<wiki_id>/<date>/xml/bzip2/
-# The directory name (<wiki_id>-<date>, eg. frwiki-2026-11-01) resolves both the URI
-# and the download target. 'make download' fetches SHA256SUMS, then all parts
-# (resumable), then verifies; see the .complete stamp rule below. You can also wget
-# the parts yourself and run 'make download' afterwards to verify the export.
-# Exports now live one directory PER LANGUAGE ($(SOURCE_DIR)/<LOCALE>/, eg. fr/),
-# with the export date inside as files; <wiki_id>-<date> names keep working while
-# older in-flight exports exist.
+# Local-first: if parts already sit in $(WIKIPEDIA_DIR), 'make download' just
+# verifies them; otherwise the remote index is scanned for the newest export.
+# The export actually used is recorded in $(EXPORT_STAMP).
 WIKIPEDIA_HOST    := https://dumps.wikimedia.org
 # Wikipedia wiki_id: <LOCALE>wiki (eg. frwiki); LOCALE stays separate from RUN_DATE
-WIKIPEDIA_WIKI_ID ?= $(LOCALE)wiki
-WIKIPEDIA_DATE    := $(EXPORT_DATE)
-WIKIPEDIA_URI     := $(WIKIPEDIA_HOST)/other/mediawiki_content_current/$(WIKIPEDIA_WIKI_ID)/$(WIKIPEDIA_DATE)/xml/bzip2
-WIKIPEDIA_DIR     := $(firstword $(wildcard $(SOURCE_DIR)/$(LOCALE) $(SOURCE_DIR)/$(WIKIPEDIA_WIKI_ID)-$(WIKIPEDIA_DATE)))
+WIKIPEDIA_WIKI_ID := $(LOCALE)wiki
+WIKIPEDIA_INDEX   := $(WIKIPEDIA_HOST)/other/mediawiki_content_current/$(WIKIPEDIA_WIKI_ID)
+# NB: the legacy wildcard catches in-flight exports named <wiki_id>-<date>
+WIKIPEDIA_DIR     := $(firstword $(wildcard $(SOURCE_DIR)/$(LOCALE) $(SOURCE_DIR)/$(WIKIPEDIA_WIKI_ID)-*))
 ifeq ($(WIKIPEDIA_DIR),)
 WIKIPEDIA_DIR     := $(SOURCE_DIR)/$(LOCALE)
 endif
-WIKIPEDIA_PARTS   := $(wildcard $(WIKIPEDIA_DIR)/*.xml.bz2 $(WIKIPEDIA_DIR)/$(WIKIPEDIA_WIKI_ID)-$(WIKIPEDIA_DATE)-*.xml.bz2)
+WIKIPEDIA_PARTS   := $(wildcard $(WIKIPEDIA_DIR)/*.xml.bz2)
 WIKIPEDIA_STAMP   := $(WIKIPEDIA_DIR)/.complete
+EXPORT_STAMP      := $(WIKIPEDIA_DIR)/.export-date
 SHASUM            := $(shell command -v sha256sum || command -v shasum)
 # Apple's sha256sum has no -a option; perl's shasum defaults to SHA-1, so it needs -a 256
 SHASUM_OPT        := $(if $(findstring shasum,$(notdir $(SHASUM))),-a 256,)
@@ -77,6 +72,18 @@ WIKIDATA_NT      := $(WORK_DIR)/$(LOCALE)wiki_wikidata.nt
 WIKIPEDIA_TSV    := $(WORK_DIR)/$(LOCALE)wiki_corpus.tsv
 WORK_CORPUS      := $(WORK_DIR)/$(LOCALE)wiki-parts
 CORPUS_PARTS     := $(patsubst $(WIKIPEDIA_DIR)/%.xml.bz2,$(WORK_CORPUS)/%.tsv,$(WIKIPEDIA_PARTS))
+# Concept URI lists generated from the class/occupation source files; real file
+# prerequisites (not just directories) so parallel builds order correctly
+CLASS_TSVS       := $(patsubst $(ROOT_DIR)/class/%.tsv,$(WORK_DIR)/class/%.tsv,$(CLASS_FILES))
+OCCUPATION_TSVS  := $(patsubst $(ROOT_DIR)/occupation/%.tsv,$(WORK_DIR)/occupation/%.tsv,$(OCCUPATION_FILES))
+
+# Uncovered chunks: $(WORK_DIR)/uncovered.tsv split into ~UNCOVERED_CHUNK_SIZE-
+# line chunks ($(WORK_DIR)/uncovered/uncovered-NNN.tsv), each with its own SKOS
+# vocab, Annif project config and vocabulary id. The chunk count derives from
+# the uncovered.tsv line count at parse time, so run make again after
+# uncovered.tsv is (re)built for new chunks to be picked up.
+UNCOVERED_CHUNK_SIZE := 100000
+UNCOVERED_LINES     := $(shell wc -l < $(WORK_DIR)/uncovered.tsv 2>/dev/null || echo 0)
 
 # SKOS files
 SKOS_LABELS_NT   := $(WORK_DIR)/wikicore-skos-labels-$(LOCALE).nt
@@ -103,13 +110,22 @@ ANNIF_EVAL       := $(ANNIF_DATADIR)/eval
 ANNIF_STAMP      := .trained
 export ANNIF_DATADIR
 
+# Uncovered chunk stems/paths; UNCOVERED_N derives from the uncovered.tsv line
+# count at parse time, so run make again after uncovered.tsv is (re)built for
+# new chunks to be picked up
+UNCOVERED_N      := $(shell awk 'BEGIN{print int(($(UNCOVERED_LINES)+$(UNCOVERED_CHUNK_SIZE)-1)/$(UNCOVERED_CHUNK_SIZE))}')
+UNCOVERED_STEMS  := $(shell awk 'BEGIN{for(i=0;i<$(UNCOVERED_N);i++) printf "%03d ", i}')
+UNCOVERED_VOCABS := $(addprefix $(OUT_VOCAB)/uncovered/uncovered-,$(addsuffix .nt,$(UNCOVERED_STEMS)))
+UNCOVERED_CFGS   := $(addprefix $(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_uncovered_,$(addsuffix .cfg,$(UNCOVERED_STEMS)))
+UNCOVERED_LOADED := $(addprefix $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-uncovered-,$(addsuffix -$(LOCALE)/subjects.ttl,$(UNCOVERED_STEMS)))
+
 # Default (help) target
 default:
 	@echo "-----------------"
 	@echo "Wiki Core toolkit"
 	@echo "-----------------"
 	@echo "Usage: make [TARGET] [-j N] [OPTIONS]"
-	@echo "	eg. make annif -j 4 LOCALE=fr BACKEND=omikuji"
+	@echo "	eg. make annif -j 4 LOCALE=fr"
 	@echo ""
 	@echo "Targets:"
 	@echo "data"
@@ -120,12 +136,12 @@ default:
 	@echo ""
 	@echo "annif"
 	@echo "	config		Generate Annif project configs (.cfg)"
-	@echo "	load		Load vocabs into Annif"
-	@echo "	train		Train Annif projects"
-	@echo "optimize		Optimize Annif projects (.tsv)"
-	@echo "eval			Evaluate Annif projects (.json)"
+	@echo "	load		Load vocabs into Annif (incl. class/occupation/all)"
+	@echo "	train		Train Annif projects (mllm; yake/uncovered not trained)"
+	@echo "	optimize	Optimize Annif projects (.tsv)"
+	@echo "	eval		Evaluate Annif projects (.json)"
 	@echo ""
-	@echo "download		Fetch & verify the $(LOCALE)wiki export ($(WIKIPEDIA_DATE))"
+	@echo "download		Fetch the newest Wikipedia export (or verify local parts)"
 	@echo "compress		Compress files for Github (.gz)"
 	@echo "decompress		Extract files from Github"
 	@echo ""
@@ -133,11 +149,9 @@ default:
 	@echo "	-j N		Number of parallel jobs ('-j' alone means all CPUs)"
 	@echo "	RUN_DATE	Default '$(RUN_DATE)' (eg. YYYYMMDD)"
 	@echo "	LOCALE		Default '$(LOCALE)'"
-	@echo "	EXPORT_DATE	Default '$(WIKIPEDIA_DATE)'"
-	@echo "	FALLBACK_LOCALE	Default '$(FALLBACK_LOCALE)' (empty disables union vocab)"
 	@echo "	LINK_SUBJECTS	Default '$(LINK_SUBJECTS)' (paragraph links as gold URIs)"
-	@echo "	BACKEND		Default 'mllm'"
-	@echo "	ANNIF		Default '$(ANNIF)'"
+	@echo ""
+	@echo "Internal constants (edit the Makefile): BACKEND, FALLBACK_LOCALE, ANNIF"
 	@echo ""
 
 # Data targets
@@ -147,13 +161,13 @@ data:		vocab fulltext stats sankey
 			@echo "  RUN_DATE=$(RUN_DATE)"
 
 vocab:		$(OUT_VOCAB)/core.nt \
+			$(UNCOVERED_VOCABS) \
 			$(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_VOCAB)/class/%.nt,$(CLASS_FILES)) \
-			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_VOCAB)/occupation/%.nt,$(OCCUPATION_FILES)) \
-			$(OUT_VOCAB)/uncovered.nt
+			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_VOCAB)/occupation/%.nt,$(OCCUPATION_FILES))
 
-fulltext: 	$(OUT_FULLTEXT)/core.jsonl \
-			$(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_FULLTEXT)/class/%.jsonl,$(CLASS_FILES)) \
-			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_FULLTEXT)/occupation/%.jsonl,$(OCCUPATION_FILES)) \
+fulltext: 	$(OUT_FULLTEXT)/core.stamp \
+			$(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_FULLTEXT)/class/%.stamp,$(CLASS_FILES)) \
+			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_FULLTEXT)/occupation/%.stamp,$(OCCUPATION_FILES)) \
 
 stats:		$(OUT_DIR)/stats.tsv
 
@@ -166,23 +180,25 @@ annif:		config load train
 			@echo "  BACKEND=$(BACKEND)"
 
 config:		$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_core.cfg \
-			$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_uncovered.cfg \
+			$(UNCOVERED_CFGS) \
 			$(patsubst $(ROOT_DIR)/class/%.tsv,$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_class_%.cfg,$(CLASS_FILES)) \
 			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.cfg,$(OCCUPATION_FILES)) \
 			$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_ensemble_class.cfg \
 			$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_ensemble_occupation.cfg \
 			$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_ensemble_all.cfg \
 
-# NB: no uncovered project here — it is zero-shot (yake: keyphrase matching,
-# no document training); a future ensemble over it may need train/eval/optimize
-# rules (doc-hungry backends would retrain the loaded uncovered vocab)
-# TODO: load does not include occupation / class / all
-# NB: "annif load" uses > 30GB of RAM for parsing the full RDF of 'all'
-# this is required (eg. as opposed to combining CSV) to maintain skos:inScheme triples
+# NB: uncovered projects are zero-shot (yake: keyphrase matching, no document
+# training) and are loaded/built per chunk; see the uncovered targets above
+# NB: the class/occupation/all vocabularies are cat-ed from the per-group .nt
+# files into working.nosync and loaded under the vocab ids the ensemble
+# configs reference; parsing the 'all' union RDF is RAM-heavy
 load:		$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-core-$(LOCALE)/subjects.ttl \
-			$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-uncovered-$(LOCALE)/subjects.ttl \
+			$(UNCOVERED_LOADED) \
 			$(patsubst $(ROOT_DIR)/class/%.tsv,$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl,$(CLASS_FILES)) \
 			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-%-$(LOCALE)/subjects.ttl,$(OCCUPATION_FILES)) \
+			$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-$(LOCALE)/subjects.ttl \
+			$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-$(LOCALE)/subjects.ttl \
+			$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-all-$(LOCALE)/subjects.ttl
 
 train:		$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_core/$(ANNIF_STAMP) \
 			$(patsubst $(ROOT_DIR)/class/%.tsv,$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_class_%/$(ANNIF_STAMP),$(CLASS_FILES)) \
@@ -197,16 +213,48 @@ optimize:	$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.tsv \
 			$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.tsv,$(OCCUPATION_FILES)) \
 
 # Github GZip targets / Dump downloads
+# Local-first: verified local parts are reused as-is; otherwise the remote
+# index is scanned for the newest available export (no date guessing — the
+# ~7-day publish lag means a derived date could point at an unpublished
+# export). The export actually used is recorded in $(EXPORT_STAMP) as
+# simple provenance; exports verified before the stamp existed are backfilled
+# from the part filenames on the next download.
+# Shell snippet: infer the export date from the first local part filename.
+# NB: single $ so $(firstword ...) expands during $(call) expansion; $(call)
+# output is not re-expanded by make
+define export_date_from_parts
+basename $(firstword $(WIKIPEDIA_PARTS)) | sed 's/^$(WIKIPEDIA_WIKI_ID)-//;s/-p[0-9]*p[0-9]*\.xml\.bz2$$//'
+endef
 download:
 	@if [ -f $(WIKIPEDIA_STAMP) ]; then \
-		echo "  Export: already verified ($(WIKIPEDIA_STAMP) present); skipping wget"; \
+		date=$$(cat $(EXPORT_STAMP) 2>/dev/null); \
+		if [ -z "$$date" ] && [ -n "$(WIKIPEDIA_PARTS)" ]; then \
+			date=$$($(call export_date_from_parts)); \
+			if [ -n "$$date" ]; then \
+				echo "$$date" > $(EXPORT_STAMP); \
+				echo "  Export: already verified ($(WIKIPEDIA_STAMP) present); export date $$date (recorded in $(EXPORT_STAMP))"; \
+			else \
+				echo "  Export: already verified ($(WIKIPEDIA_STAMP) present); export date unknown (unparseable part names)"; \
+			fi; \
+		else \
+			echo "  Export: already verified ($(WIKIPEDIA_STAMP) present); export date $${date:-unknown}; skipping"; \
+		fi; \
+	elif [ -n "$(WIKIPEDIA_PARTS)" ] && [ -f $(WIKIPEDIA_DIR)/SHA256SUMS ]; then \
+		date=$$($(call export_date_from_parts)); \
+		echo "  Export: using local parts from $$date (recorded in $(EXPORT_STAMP))"; \
+		echo "$$date" > $(EXPORT_STAMP); \
+		cd $(WIKIPEDIA_DIR) && $(SHASUM) $(SHASUM_OPT) --check SHA256SUMS && touch $(WIKIPEDIA_STAMP); \
 	else \
-		echo "  Export: $(WIKIPEDIA_URI)"; \
+		date=$$(wget -q -O - $(WIKIPEDIA_INDEX)/ | sed -n 's|.*href="\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)/".*|\1|p' | sort | tail -1); \
+		[ -n "$$date" ] || { echo "  Export: no exports listed at $(WIKIPEDIA_INDEX)/" >&2; exit 1; }; \
+		echo "  Export: $(WIKIPEDIA_WIKI_ID) $$date (newest available; recorded in $(EXPORT_STAMP))"; \
+		echo "$$date" > $(EXPORT_STAMP); \
 		mkdir -p $(WIKIPEDIA_DIR); \
-		wget -q -O $(WIKIPEDIA_DIR)/SHA256SUMS $(WIKIPEDIA_URI)/SHA256SUMS; \
+		wget -q -O $(WIKIPEDIA_DIR)/SHA256SUMS $(WIKIPEDIA_INDEX)/$$date/xml/bzip2/SHA256SUMS; \
+		cd $(WIKIPEDIA_DIR); \
+		for part in $$(awk '{print $$NF}' SHA256SUMS); do wget -c -q $(WIKIPEDIA_INDEX)/$$date/xml/bzip2/$$part; done; \
+		$(SHASUM) $(SHASUM_OPT) --check SHA256SUMS && touch $(WIKIPEDIA_STAMP); \
 	fi
-	cd $(WIKIPEDIA_DIR) && $(SHASUM) $(SHASUM_OPT) --check SHA256SUMS
-	@if [ -f $(WIKIPEDIA_DIR)/SHA256SUMS ] || [ -f $@ ]; then touch $(WIKIPEDIA_STAMP); fi
 
 compress: $(OUT_VOCAB) $(OUT_FULLTEXT)
 	# Vocabularies
@@ -223,15 +271,23 @@ decompress:
 #    (corpus) so document extraction keeps its original semantics
 #    This also filters out structural Wikidata statements
 #    Time: 20 min on M4/10
+# Reusable content-stability guard: replace $@ only when the rebuilt content
+# differs, preserving its mtime — so content-identical rebuilds (eg. after an
+# upstream re-run) don't cascade into the expensive corpus chain
+define replace_if_changed
+	if [ -f $@ ] && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+endef
 $(UNION_SITELINKS): $(WIKIDATA_GZ) | $(WORK_DIR)
 	pigz -dc $< \
 		| rg "($(SITE_LOCALES)).wikipedia.org.*?schema.org/about" \
 		| rg -v 'wiki/(?:Category|Template|Portal|Wikipedia|Module):|List_of_.+' \
 		| awk '{print $$3 "\t" $$1}' \
-		> $@
+		> $@.tmp
+	$(replace_if_changed)
 
 $(SITELINKS_MAP): $(UNION_SITELINKS)
-	awk -F'\t' '$$2 ~ /^<https:\/\/$(LOCALE)\.wikipedia\.org\//' $< > $@
+	awk -F'\t' '$$2 ~ /^<https:\/\/$(LOCALE)\.wikipedia\.org\//' $< > $@.tmp
+	$(replace_if_changed)
 
 # 2. Extract N-triples with subject URIs having en|fr sitelinks (25M)
 #    NB: keeps skos labels in ALL site locales (en labels for uncovered topics)
@@ -253,8 +309,8 @@ $(WIKIPEDIA_TSV): $(WIKIPEDIA_STAMP) $(CORPUS_PARTS)
 	@test -n "$(CORPUS_PARTS)" \
 		|| { echo "No $(LOCALE)wiki part files in $(WIKIPEDIA_DIR); run 'make download'" >&2; exit 1; }
 	@for f in $(notdir $(CORPUS_PARTS)); do \
-		rg -qF "$$f" $(WIKIPEDIA_DIR)/SHA256SUMS \
-			|| { echo "Stray part not in SHA256SUMS: $$f" >&2; exit 1; }; \
+		rg -qF "$${f%.tsv}.xml.bz2" $(WIKIPEDIA_DIR)/SHA256SUMS \
+			|| { echo "Stray part not in SHA256SUMS: $${f%.tsv}.xml.bz2" >&2; exit 1; }; \
 	done
 	cat $(CORPUS_PARTS) | LC_ALL=C sort -u | awk -F'\t' '!seen[$$1]++' > $@
 	@cat $(WORK_CORPUS)/*-unmapped.jsonl 2>/dev/null \
@@ -272,7 +328,7 @@ $(SKOS_LABELS_NT): $(WIKIDATA_NT)
 	rg -F -e 'skos/core#' $< | rg "@($(LOCALE)|mul) \." | sed 's/@mul/@$(LOCALE)/g' | sed 's/altLabel/hiddenLabel/g' | LC_ALL=C sort -u > $@
 
 # 4a-bis. Extract foreign-language SKOS labels (site-fallback topics only, as
-#     hidden labels; consumed by vocab/uncovered.nt for the zero-shot project)
+#     hidden labels; consumed by vocab/uncovered/uncovered-NNN.nt)
 $(FALLBACK_LABELS_NT): $(WIKIDATA_NT)
 	rg -F -e 'skos/core#' $< | rg -v "@($(LOCALE)|mul) \." | sed 's/core#prefLabel/core#hiddenLabel/g; s/altLabel/hiddenLabel/g' | LC_ALL=C sort -u > $@
 
@@ -313,10 +369,36 @@ $(WORK_DIR)/core.tsv: $(SKOS_LABELS_NT) $(PROPS_P279_NT) $(PROPS_P361_NT) $(PROP
 # core/class/occupation lists that have NO $(LOCALE) sitelink, so no $(LOCALE)
 # document can be gold-labelled for them. Kept as a separate vocabulary for a
 # zero-shot backend (eg. mllm); unloadable/trained/evaluated independently.
-$(WORK_DIR)/uncovered.tsv: $(WORK_DIR)/core.tsv $(WORK_DIR)/class $(WORK_DIR)/occupation $(SITELINKS_MAP) | $(WORK_DIR)
-	cat $(WORK_DIR)/core.tsv $(WORK_DIR)/class/*.tsv $(WORK_DIR)/occupation/*.tsv \
+$(WORK_DIR)/uncovered.tsv: $(WORK_DIR)/core.tsv $(CLASS_TSVS) $(OCCUPATION_TSVS) $(SITELINKS_MAP) | $(WORK_DIR)
+	cat $(WORK_DIR)/core.tsv $(CLASS_TSVS) $(OCCUPATION_TSVS) \
 		| LC_ALL=C sort -u \
 		| LC_ALL=C join -v 1 - <(LC_ALL=C sort $(SITELINKS_MAP)) > $@
+
+# Split the uncovered list into ~$(UNCOVERED_CHUNK_SIZE)-line chunks; each chunk
+# gets its own SKOS vocab, Annif project config and vocabulary id. Run make
+# again after a fresh split to build the per-chunk outputs.
+$(WORK_DIR)/uncovered/.split: $(WORK_DIR)/uncovered.tsv | $(WORK_DIR)/uncovered
+	rm -f $(WORK_DIR)/uncovered/uncovered-*.tsv
+	split -l $(UNCOVERED_CHUNK_SIZE) -d -a 3 $< $(WORK_DIR)/uncovered/uncovered-
+	for f in $(WORK_DIR)/uncovered/uncovered-*; do mv $$f $$f.tsv; done
+	touch $@
+
+# Chunk .tsv files are produced by the split above; the stamp check fails when
+# a chunk is referenced but the split hasn't run (or was cleaned) yet
+$(WORK_DIR)/uncovered/uncovered-%.tsv: $(WORK_DIR)/uncovered/.split
+	@test -f $@
+
+# Never auto-delete the chunk .tsv files, the cat-ed combined vocab .nt files
+# or the WORK fulltext files: they are chain intermediates that make would
+# otherwise remove after a successful build, forcing an expensive rebuild.
+# NB: pattern rules in .SECONDARY/.PRECIOUS need make >= 4.3 (macOS ships 3.81),
+# so these are listed by name
+WORK_FULLTEXT_JSONL := $(WORK_FULLTEXT)/core.jsonl \
+	$(patsubst $(ROOT_DIR)/class/%.tsv,$(WORK_FULLTEXT)/class/%.jsonl,$(CLASS_FILES)) \
+	$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(WORK_FULLTEXT)/occupation/%.jsonl,$(OCCUPATION_FILES))
+.SECONDARY: $(addprefix $(WORK_DIR)/uncovered/uncovered-,$(addsuffix .tsv,$(UNCOVERED_STEMS))) \
+	$(WORK_DIR)/vocab-class.nt $(WORK_DIR)/vocab-occupation.nt $(WORK_DIR)/vocab-all.nt \
+	$(WORK_FULLTEXT_JSONL)
 
 # Generate URI lists for each class
 $(WORK_DIR)/class/%.tsv: $(ROOT_DIR)/class/%.tsv | $(PROPS_P31_NT) $(WORK_DIR)/class
@@ -338,18 +420,16 @@ $(OUT_VOCAB)/class/%.nt: $(WORK_DIR)/class/%.tsv | $(OUT_VOCAB)/class $(SKOS_LAB
 $(OUT_VOCAB)/occupation/%.nt: $(WORK_DIR)/occupation/%.tsv | $(OUT_VOCAB)/occupation $(SKOS_LABELS_NT) $(PROPS_P279_NT) $(PROPS_P361_NT)
 	$(call generate_skos_nt,$<,$@,occupation)
 
-# Make SKOS output for uncovered (zero-shot) concepts, flat scheme like core;
-# then append foreign-language labels (en etc.) as hidden labels
-$(OUT_VOCAB)/uncovered.nt: $(WORK_DIR)/uncovered.tsv | $(OUT_VOCAB) $(SKOS_LABELS_NT) $(PROPS_P279_NT) $(PROPS_P361_NT) $(FALLBACK_LABELS_NT)
-	$(call generate_skos_nt,$<,$@)
+# Make SKOS output for each uncovered chunk; each chunk is its own concept
+# scheme ($(VOCAB_URI)/uncovered/<stem>) with foreign-language labels (en etc.)
+# appended as hidden labels
+$(OUT_VOCAB)/uncovered/uncovered-%.nt: $(WORK_DIR)/uncovered/uncovered-%.tsv | $(OUT_VOCAB)/uncovered $(SKOS_LABELS_NT) $(PROPS_P279_NT) $(PROPS_P361_NT) $(FALLBACK_LABELS_NT)
+	$(call generate_skos_nt,$<,$@,uncovered)
 	LC_ALL=C join $< $(FALLBACK_LABELS_NT) >> $@
 
-# Reusable JSONL split generator
+# Reusable JSONL split generator: $(1)=input jsonl $(2)=output dir $(3)=basename
 define split_jsonl
-	input="$(2)"; \
-	dir=$$(dirname "$$input"); \
-	base=$$(basename "$$input" .jsonl); \
-	cat "$(1)" | awk -v seed="$(RUN_DATE)" -v dir="$$dir" -v base="$$base" 'BEGIN{srand(seed); test_pct=0.1; eval_pct=0.1} {if (rand() < test_pct) print > (dir "/" base "-test.jsonl"); else if (rand() < test_pct+eval_pct) print > (dir "/" base "-eval.jsonl"); else print > (dir "/" base "-train.jsonl")}'
+	cat "$(1)" | awk -v seed="$(RUN_DATE)" -v dir="$(2)" -v base="$(3)" 'BEGIN{srand(seed); test_pct=0.1; eval_pct=0.1} {if (rand() < test_pct) print > (dir "/" base "-test.jsonl"); else if (rand() < test_pct+eval_pct) print > (dir "/" base "-eval.jsonl"); else print > (dir "/" base "-train.jsonl")}'
 endef
 
 # Filter JSONL by concept using join with URI lists, then strip URI prefix
@@ -362,19 +442,24 @@ $(WORK_FULLTEXT)/class/%.jsonl: $(WORK_DIR)/class/%.tsv $(WIKIPEDIA_TSV) | $(WOR
 $(WORK_FULLTEXT)/occupation/%.jsonl: $(WORK_DIR)/occupation/%.tsv $(WIKIPEDIA_TSV) | $(WORK_FULLTEXT)/occupation
 	LC_ALL=C join $< $(WIKIPEDIA_TSV) | cut -d' ' -f2- > $@
 
-# Generate train/eval/test splits for JSONL
-$(OUT_FULLTEXT)/core.jsonl: $(WORK_FULLTEXT)/core.jsonl | $(OUT_FULLTEXT)
-	$(call split_jsonl,$<,$@)
+# Generate train/eval/test splits: the .stamp targets carry the split recipe
+# and the -train/-eval/-test files are written as side effects; downstream
+# rules depend on the stamps (not the split files) for idempotency
+$(OUT_FULLTEXT)/%.stamp: $(WORK_FULLTEXT)/%.jsonl | $(OUT_FULLTEXT)
+	$(call split_jsonl,$<,$(OUT_FULLTEXT),$*)
+	touch $@
 
-$(OUT_FULLTEXT)/class/%.jsonl: $(WORK_FULLTEXT)/class/%.jsonl | $(OUT_FULLTEXT)/class
-	$(call split_jsonl,$<,$@)
+$(OUT_FULLTEXT)/class/%.stamp: $(WORK_FULLTEXT)/class/%.jsonl | $(OUT_FULLTEXT)/class
+	$(call split_jsonl,$<,$(OUT_FULLTEXT)/class,$*)
+	touch $@
 
-$(OUT_FULLTEXT)/occupation/%.jsonl: $(WORK_FULLTEXT)/occupation/%.jsonl | $(OUT_FULLTEXT)/occupation
-	$(call split_jsonl,$<,$@)
+$(OUT_FULLTEXT)/occupation/%.stamp: $(WORK_FULLTEXT)/occupation/%.jsonl | $(OUT_FULLTEXT)/occupation
+	$(call split_jsonl,$<,$(OUT_FULLTEXT)/occupation,$*)
+	touch $@
 
-$(OUT_DIR)/stats.tsv: $(OUT_FULLTEXT)/core.jsonl \
-		$(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_FULLTEXT)/class/%.jsonl,$(CLASS_FILES)) \
-		$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_FULLTEXT)/occupation/%.jsonl,$(OCCUPATION_FILES)) | $(OUT_DIR)
+$(OUT_DIR)/stats.tsv: $(OUT_FULLTEXT)/core.stamp \
+		$(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_FULLTEXT)/class/%.stamp,$(CLASS_FILES)) \
+		$(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_FULLTEXT)/occupation/%.stamp,$(OCCUPATION_FILES)) | $(OUT_DIR)
 	python3 stats.py $(OUT_DIR) $(SOURCE_DIR) $(WORK_DIR)/$(LOCALE)wiki_unmapped.jsonl > $@
 
 $(OUT_DIR)/sankey.txt: $(OUT_DIR)/stats.tsv | $(OUT_DIR)
@@ -390,10 +475,10 @@ define generate_project
 		alt="wikicore-$(RUN_DATE)-core-$(LOCALE)(exclude=*,include_scheme=$(VOCAB_URI)/core)"; \
 		be=$(BACKEND); \
 	elif [ "$(2)" = "uncovered" ]; then \
-		proj=wikicore_$(LOCALE)_$(BACKEND)_uncovered; \
-		desc="WikiCore uncovered ($(FALLBACK_LOCALE) fallback, zero-shot)"; \
-		vocab=wikicore-$(RUN_DATE)-uncovered-$(LOCALE); \
-		alt="wikicore-$(RUN_DATE)-uncovered-$(LOCALE)(exclude=*,include_scheme=$(VOCAB_URI)/uncovered)"; \
+		proj=wikicore_$(LOCALE)_$(BACKEND)_uncovered_$(4); \
+		desc="WikiCore uncovered $(4)"; \
+		vocab=wikicore-$(RUN_DATE)-uncovered-$(4)-$(LOCALE); \
+		alt="wikicore-$(RUN_DATE)-uncovered-$(4)-$(LOCALE)(exclude=*,include_scheme=$(VOCAB_URI)/uncovered/$(4))"; \
 		be=yake; \
 	else \
 		proj=wikicore_$(LOCALE)_$(BACKEND)_$(2)_$$subdir; \
@@ -434,8 +519,8 @@ endef
 $(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_core.cfg: $(WORK_DIR)/core.tsv | $(ANNIF_PROJECTS)
 	$(call generate_project,$<,core,$@)
 
-$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_uncovered.cfg: $(WORK_DIR)/uncovered.tsv | $(ANNIF_PROJECTS)
-	$(call generate_project,$<,uncovered,$@)
+$(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_uncovered_%.cfg: $(WORK_DIR)/uncovered/uncovered-%.tsv | $(ANNIF_PROJECTS)
+	$(call generate_project,$<,uncovered,$@,$*)
 
 $(ANNIF_PROJECTS)/wikicore_$(LOCALE)_$(BACKEND)_class_%.cfg: $(WORK_DIR)/class/%.tsv | $(ANNIF_PROJECTS)
 	$(call generate_project,$<,class,$@)
@@ -468,7 +553,6 @@ $(ANNIF_PROJECTS)/wikicore_$(LOCALE)_ensemble_all.cfg: $(WORK_DIR)/core.tsv $(WO
 	done; \
 	$(call generate_ensemble,all,$$sources,$@)
 
-
 # Reusable Annif actions: vocab/project ids are derived from the target path
 define annif_load
 	$(ANNIF) load-vocab -p $(ANNIF_PROJECTS) -f -v DEBUG -L $(LOCALE) $(notdir $(@D)) $<
@@ -496,7 +580,7 @@ $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-core-$(LOCALE)/subjects.ttl: $(OUT_VOCAB)/c
 # sitelink => no $(LOCALE) documents can ever label them, so there is no train
 # rule; mllm is a lexical matcher and needs no training. Reload manually if the
 # future ensemble opts for a  doc-hungry backend.
-$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-uncovered-$(LOCALE)/subjects.ttl: $(OUT_VOCAB)/uncovered.nt | $(ANNIF_PROJECTS)
+$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-uncovered-%-$(LOCALE)/subjects.ttl: $(OUT_VOCAB)/uncovered/uncovered-%.nt | $(ANNIF_PROJECTS)
 	$(call annif_load)
 
 $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl: $(OUT_VOCAB)/class/%.nt | $(ANNIF_PROJECTS)
@@ -505,39 +589,64 @@ $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl: $(OUT_VOCAB
 $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-%-$(LOCALE)/subjects.ttl: $(OUT_VOCAB)/occupation/%.nt | $(ANNIF_PROJECTS)
 	$(call annif_load)
 
+# Combined class/occupation/all vocabularies: cat-ed from the per-group .nt
+# files into working.nosync (temporary) and loaded under the ensemble vocab ids
+# NB: .SECONDARY keeps the cat-ed files from being deleted between builds
+$(WORK_DIR)/vocab-class.nt: $(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_VOCAB)/class/%.nt,$(CLASS_FILES)) | $(WORK_DIR)
+	cat $^ > $@
+
+$(WORK_DIR)/vocab-occupation.nt: $(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_VOCAB)/occupation/%.nt,$(OCCUPATION_FILES)) | $(WORK_DIR)
+	cat $^ > $@
+
+$(WORK_DIR)/vocab-all.nt: $(OUT_VOCAB)/core.nt $(WORK_DIR)/vocab-class.nt $(WORK_DIR)/vocab-occupation.nt
+	cat $^ > $@
+
+$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-$(LOCALE)/subjects.ttl: $(WORK_DIR)/vocab-class.nt | $(ANNIF_PROJECTS)
+	$(call annif_load)
+
+$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-$(LOCALE)/subjects.ttl: $(WORK_DIR)/vocab-occupation.nt | $(ANNIF_PROJECTS)
+	$(call annif_load)
+
+$(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-all-$(LOCALE)/subjects.ttl: $(WORK_DIR)/vocab-all.nt | $(ANNIF_PROJECTS)
+	$(call annif_load)
+
 # Trained projects: $(ANNIF_MODELS)/<project_id>/ (model files written by Annif)
-$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_core/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-core-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/core-train.jsonl | $(ANNIF_PROJECTS)
+# NB: these depend on the .stamp targets (not the -train/-eval/-test.jsonl
+# files): the split recipe writes those as side effects, and depending on the
+# stamps directly avoids spurious retrains (a no-op recipe marking the jsonl
+# "remade" would retrain on every run)
+$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_core/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-core-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/core.stamp | $(ANNIF_PROJECTS)
 	$(call annif_train,$(OUT_FULLTEXT)/core-train.jsonl)
 
-$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_class_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/class/%-train.jsonl | $(ANNIF_PROJECTS)
+$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_class_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/class/%.stamp | $(ANNIF_PROJECTS)
 	$(call annif_train,$(OUT_FULLTEXT)/class/$*-train.jsonl)
 
-$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/occupation/%-train.jsonl | $(ANNIF_PROJECTS)
+$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/occupation/%.stamp | $(ANNIF_PROJECTS)
 	$(call annif_train,$(OUT_FULLTEXT)/occupation/$*-train.jsonl)
 
 # Evaluated projects: $(ANNIF_EVAL)/<project_id>.json
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.json: $(OUT_FULLTEXT)/core-eval.jsonl | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.json: $(OUT_FULLTEXT)/core.stamp | $(ANNIF_EVAL)
 	$(call annif_eval)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.json: $(OUT_FULLTEXT)/class/%-eval.jsonl | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.json: $(OUT_FULLTEXT)/class/%.stamp | $(ANNIF_EVAL)
 	$(call annif_eval)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.json: $(OUT_FULLTEXT)/occupation/%-eval.jsonl | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.json: $(OUT_FULLTEXT)/occupation/%.stamp | $(ANNIF_EVAL)
 	$(call annif_eval)
 
 # Optimized projects: $(ANNIF_EVAL)/<project_id>.tsv
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.tsv: $(OUT_FULLTEXT)/core-test.jsonl | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.tsv: $(OUT_FULLTEXT)/core.stamp | $(ANNIF_EVAL)
 	$(call annif_optimize)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.tsv: $(OUT_FULLTEXT)/class/%-test.jsonl | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.tsv: $(OUT_FULLTEXT)/class/%.stamp | $(ANNIF_EVAL)
 	$(call annif_optimize)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.tsv: $(OUT_FULLTEXT)/occupation/%-test.jsonl | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.tsv: $(OUT_FULLTEXT)/occupation/%.stamp | $(ANNIF_EVAL)
 	$(call annif_optimize)
 
-$(WORK_DIR) $(WORK_DIR)/class $(WORK_DIR)/occupation \
+$(WORK_DIR) $(WORK_DIR)/class $(WORK_DIR)/occupation $(WORK_DIR)/uncovered \
 $(WORK_CORPUS) $(WORK_FULLTEXT) $(WORK_FULLTEXT)/class $(WORK_FULLTEXT)/occupation \
-$(OUT_DIR) $(OUT_VOCAB) $(OUT_VOCAB)/class $(OUT_VOCAB)/occupation \
+$(OUT_DIR) $(OUT_VOCAB) $(OUT_VOCAB)/class $(OUT_VOCAB)/uncovered \
 $(OUT_FULLTEXT) $(OUT_FULLTEXT)/class $(OUT_FULLTEXT)/occupation \
 $(ANNIF_PROJECTS) $(ANNIF_VOCABS) $(ANNIF_EVAL):
 	mkdir -p $@

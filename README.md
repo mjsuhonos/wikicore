@@ -87,7 +87,7 @@ A typical data build is:
 make data -j 8
 ```
 
-The main options are `RUN_DATE` (release directory date), `LOCALE` (default `en`), and `BACKEND` (default `mllm` for Annif).
+The main options are `RUN_DATE` (release directory date) and `LOCALE` (default `en`). The Annif backend (`BACKEND`, default `mllm`), the cross-lingual fallback locale (`FALLBACK_LOCALE`), and the Annif executable path (`ANNIF`) are internal constants in the Makefile; edit them there to change. Wikipedia exports are resolved by `make download` (local parts are reused; otherwise the newest available export is fetched) and recorded in `.export-date`.
 
 ### Vocabulary generation
 
@@ -140,7 +140,7 @@ wikicore-YYYYMMDD-LOCALE/
 
 ### Annif integration
 
-The `annif` target creates project configurations for the core, class, and occupation vocabularies. Class and occupation projects are also combined into ensembles. The `eval` target evaluates trained Annif projects and outputs results as JSON files. The backend is configurable through `BACKEND`.
+The `annif` target creates project configurations for the core, class, and occupation vocabularies. Class and occupation projects are also combined into ensembles. The `eval` target evaluates trained Annif projects and outputs results as JSON files. The backend is an internal constant (`BACKEND`, default `mllm`); uncovered projects are always zero-shot `yake` and are never trained.
 
 ## Design principles
 
