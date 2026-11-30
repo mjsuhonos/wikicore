@@ -8,7 +8,11 @@ The `make stats` target generates a TSV file (`stats.tsv`) containing statistics
 
 - **`__overall__`**: Aggregated statistics for all documents across all categories and splits
 - **`__category__*`**: Statistics grouped by category (core, class, occupation, unmapped)
-- **subject names**: Statistics for each individual subject (e.g., `class/aircraft`, `occupation/medicine`)
+- **subject names**: Statistics for each individual subject (e.g., `class/aircraft`, `occupation/medicine`, `uncovered`)
+
+The `uncovered` subject row is special: it counts vocabulary concepts with no document
+in the corpus locale (4th argument to `stats.py`), so its `total_documents`/`unique_qids`
+values are concept counts, not document counts. All other metric columns are 0.
 
 All rows contain the same 14 columns, allowing for easy comparison across different slices of the data.
 

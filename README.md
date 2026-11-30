@@ -128,7 +128,7 @@ wikicore-YYYYMMDD-LOCALE/
 
 ### Statistics and visualization
 
-The `stats` target generates a comprehensive TSV statistics file using `stats.py`, capturing document counts, unique QIDs, paragraph statistics, link counts, and text length metrics across all corpora. The `sankey` target generates Sankey diagram flow data using `sankey.py` for visualizing the hierarchy and distribution of documents across core, class, and occupation vocabularies.
+The `stats` target generates a comprehensive TSV statistics file using `stats.py`, capturing document counts, unique QIDs, paragraph statistics, link counts, and text length metrics across all corpora, plus an `uncovered` row counting the zero-shot vocabulary concepts that have no document in the corpus locale. The `sankey` target generates Sankey diagram flow data using `sankey.py` for visualizing the hierarchy and distribution of documents across core, class, and occupation vocabularies, plus the uncovered vocabulary branch.
 
 The release layout includes:
 

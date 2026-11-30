@@ -280,8 +280,23 @@ def main():
     all_docs = []
     for docs in subject_docs.values():
         all_docs.extend(docs)
-    
+
     overall_stats = aggregate_subject_stats(all_docs)
+
+    # Uncovered concepts (optional 4th+ args): URI lists of vocab concepts with no
+    # document in the corpus locale (core remainder + class/occupation groups).
+    # Reported as one pseudo-subject row; its counts are concept counts, not
+    # document counts. Union across the lists: a concept may sit in more than one.
+    uncovered_files = [p for p in sys.argv[4:] if os.path.exists(p)]
+    if uncovered_files:
+        uncovered_qids = set()
+        for uncovered_path in uncovered_files:
+            with open(uncovered_path, 'r') as f:
+                uncovered_qids.update(line.strip() for line in f if line.strip())
+        by_subject['uncovered'] = {
+            'total_documents': len(uncovered_qids),
+            'unique_qids': len(uncovered_qids),
+        }
     
     # Write TSV output to stdout
     tsv_header = [
