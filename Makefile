@@ -1,5 +1,8 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
+# Remove a target whose recipe failed: a partial/empty output file would otherwise
+# be seen as up-to-date on the next run and cascade empty data downstream
+.DELETE_ON_ERROR:
 .PHONY: default data download vocab fulltext annif config load train eval optimize compress decompress stats sankey
 
 # Options
@@ -54,6 +57,15 @@ EXPORT_STAMP      := $(WIKIPEDIA_DIR)/.export-date
 SHASUM            := $(shell command -v sha256sum || command -v shasum)
 # Apple's sha256sum has no -a option; perl's shasum defaults to SHA-1, so it needs -a 256
 SHASUM_OPT        := $(if $(findstring shasum,$(notdir $(SHASUM))),-a 256,)
+
+# Python interpreter for wiki2jsonl.py, stats.py and sankey.py; wiki2jsonl.py needs
+# the mwxml + wikitextparser packages. Prefer the project .venv (python3 -m venv .venv
+# && .venv/bin/pip install mwxml wikitextparser); fall back to a python3 on PATH that
+# has the packages, so a dep-less `python3` can't yield a silent empty corpus.
+PYTHON := $(shell for p in .venv/bin/python $(HOME)/.pyenv/shims/python3 python3; do \
+	command -v $$p >/dev/null 2>&1 || continue; \
+	"$$p" -c 'import mwxml, wikitextparser' 2>/dev/null && { echo "$$p"; break; }; \
+done)
 
 # Extracted files
 # Union sitelinks map: $(FALLBACK_LOCALE) + $(LOCALE), scanned in one dump pass;
@@ -313,7 +325,9 @@ $(WIKIDATA_NT): $(WIKIDATA_GZ) | $(UNION_SITELINKS)
 #    self-contained XML part in parallel, merge with one sorted pass (sort -u) and
 #    dedupe by document URI. Time: 1h 30min on M4/10 for full enwiki
 $(WORK_CORPUS)/%.tsv: $(WIKIPEDIA_DIR)/%.xml.bz2 $(SITELINKS_MAP) | $(WORK_CORPUS)
-	lbzip2 -dc $< | python3 wiki2jsonl.py $(SITELINKS_MAP) $(LOCALE) $(WORK_CORPUS)/$*-unmapped.jsonl $(LINK_SUBJECTS) > $@
+	@test -n "$(PYTHON)" || { echo "No python3 with mwxml + wikitextparser found; install them into a python3 on PATH (eg. pip install mwxml wikitextparser)" >&2; exit 1; }
+	lbzip2 -dc $< | $(PYTHON) wiki2jsonl.py $(SITELINKS_MAP) $(LOCALE) $(WORK_CORPUS)/$*-unmapped.jsonl $(LINK_SUBJECTS) > $@.tmp
+	mv -f $@.tmp $@
 
 $(WIKIPEDIA_TSV): $(WIKIPEDIA_STAMP) $(CORPUS_PARTS)
 	@test -n "$(CORPUS_PARTS)" \
@@ -323,6 +337,7 @@ $(WIKIPEDIA_TSV): $(WIKIPEDIA_STAMP) $(CORPUS_PARTS)
 			|| { echo "Stray part not in SHA256SUMS: $${f%.tsv}.xml.bz2" >&2; exit 1; }; \
 	done
 	cat $(CORPUS_PARTS) | LC_ALL=C sort -u | awk -F'\t' '!seen[$$1]++' > $@
+	@test -s $@ || { echo "$(LOCALE)wiki corpus is empty — the part extraction produced no documents; check PYTHON deps and $(SITELINKS_MAP)" >&2; exit 1; }
 	@cat $(WORK_CORPUS)/*-unmapped.jsonl 2>/dev/null \
 		> $(WORK_DIR)/$(LOCALE)wiki_unmapped.jsonl \
 		|| touch $(WORK_DIR)/$(LOCALE)wiki_unmapped.jsonl
@@ -467,10 +482,10 @@ $(OUT_FULLTEXT)/.stamps/%.stamp: $(WORK_FULLTEXT)/%.jsonl | $(OUT_FULLTEXT)
 	touch $@
 
 $(OUT_DIR)/stats.tsv: $(FULLTEXT_STAMPS) $(UNCOVERED_LISTS) | $(OUT_DIR)
-	python3 stats.py $(OUT_DIR) $(SOURCE_DIR) $(WORK_DIR)/$(LOCALE)wiki_unmapped.jsonl $(UNCOVERED_LISTS) > $@
+	$(PYTHON) stats.py $(OUT_DIR) $(SOURCE_DIR) $(WORK_DIR)/$(LOCALE)wiki_unmapped.jsonl $(UNCOVERED_LISTS) > $@
 
 $(OUT_DIR)/sankey.txt: $(OUT_DIR)/stats.tsv | $(OUT_DIR)
-	python3 sankey.py $(OUT_DIR) $(SOURCE_DIR) > $@
+	$(PYTHON) sankey.py $(OUT_DIR) $(SOURCE_DIR) > $@
 
 # Reusable Annif project generator: $(1)=source tsv $(2)=group $(3)=output .cfg
 define generate_project
