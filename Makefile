@@ -102,9 +102,9 @@ export ANNIF_DATADIR
 UNCOVERED_CHUNK_SIZE := 100000
 UNCOVERED_LISTS := $(WORK_DIR)/uncovered.tsv $(WORK_DIR)/class/uncovered.tsv \
 	$(WORK_DIR)/occupation/uncovered.tsv
-UNCOVERED_CORE_LINES  := $(shell wc -l < $(WORK_DIR)/uncovered.tsv 2>/dev/null || echo 0)
-UNCOVERED_CLASS_LINES := $(shell wc -l < $(WORK_DIR)/class/uncovered.tsv 2>/dev/null || echo 0)
-UNCOVERED_OCC_LINES   := $(shell wc -l < $(WORK_DIR)/occupation/uncovered.tsv 2>/dev/null || echo 0)
+UNCOVERED_CORE_LINES  := $(shell 2>/dev/null wc -l < $(WORK_DIR)/uncovered.tsv || echo 0)
+UNCOVERED_CLASS_LINES := $(shell 2>/dev/null wc -l < $(WORK_DIR)/class/uncovered.tsv || echo 0)
+UNCOVERED_OCC_LINES   := $(shell 2>/dev/null wc -l < $(WORK_DIR)/occupation/uncovered.tsv || echo 0)
 UNCOVERED_CORE_STEMS  := $(shell awk 'BEGIN{for(i=0;i<$(UNCOVERED_CORE_LINES);i+=$(UNCOVERED_CHUNK_SIZE)) printf "%03d ", n++}')
 UNCOVERED_CLASS_STEMS := $(shell awk 'BEGIN{for(i=0;i<$(UNCOVERED_CLASS_LINES);i+=$(UNCOVERED_CHUNK_SIZE)) printf "%03d ", n++}')
 UNCOVERED_OCC_STEMS   := $(shell awk 'BEGIN{for(i=0;i<$(UNCOVERED_OCC_LINES);i+=$(UNCOVERED_CHUNK_SIZE)) printf "%03d ", n++}')
