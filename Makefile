@@ -327,7 +327,8 @@ $(WIKIDATA_NT): $(WIKIDATA_GZ) | $(UNION_SITELINKS)
 #    dedupe by document URI. Time: 1h 30min on M4/10 for full enwiki
 $(WORK_CORPUS)/%.tsv: $(WIKIPEDIA_DIR)/%.xml.bz2 $(SITELINKS_MAP) | $(WORK_CORPUS)
 	@test -n "$(PYTHON)" || { echo "No python3 with mwxml + wikitextparser found; install them into a python3 on PATH (eg. pip install mwxml wikitextparser)" >&2; exit 1; }
-	lbzip2 -dc $< | $(PYTHON) wiki2jsonl.py $(SITELINKS_MAP) $(LOCALE) $(WORK_CORPUS)/$*-unmapped.jsonl $(LINK_SUBJECTS) > $@.tmp
+	bzip2 -dc $< | $(PYTHON) wiki2jsonl.py $(SITELINKS_MAP) $(LOCALE) $(WORK_CORPUS)/$*-unmapped.jsonl $(LINK_SUBJECTS) > $@.tmp
+	test -s $@.tmp || { echo "Part extraction produced no documents: $@ — check PYTHON deps and $(SITELINKS_MAP)" >&2; exit 1; }
 	mv -f $@.tmp $@
 
 $(WIKIPEDIA_TSV): $(WIKIPEDIA_STAMP) $(CORPUS_PARTS)
