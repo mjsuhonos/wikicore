@@ -8,8 +8,17 @@ import sys
 import tempfile
 from urllib.parse import quote, unquote
 
-import mwxml
-import wikitextparser as wtp
+try:
+    import mwxml
+    import wikitextparser as wtp
+except ImportError:
+    print(
+        "error: wiki2jsonl.py needs the mwxml and wikitextparser packages; "
+        "install them with `pip install mwxml wikitextparser` or run with a "
+        "python that has them (eg. .venv/bin/python)",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 # wikitextparser doesn't have node classes like mwparserfromhell
 # We'll use its high-level API instead
