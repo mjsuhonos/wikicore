@@ -141,8 +141,6 @@ OCCUPATION_MODELS := $(patsubst $(ROOT_DIR)/occupation/%.tsv,$(ANNIF_MODELS)/wik
 CLASS_JSONL     := $(patsubst $(ROOT_DIR)/class/%.tsv,$(WORK_FULLTEXT)/class/%.jsonl,$(CLASS_FILES))
 OCCUPATION_JSONL := $(patsubst $(ROOT_DIR)/occupation/%.tsv,$(WORK_FULLTEXT)/occupation/%.jsonl,$(OCCUPATION_FILES))
 # Split stamps live in a hidden .stamps/ dir so OUT_FULLTEXT holds only real artifacts
-CLASS_STAMPS    := $(patsubst $(ROOT_DIR)/class/%.tsv,$(OUT_FULLTEXT)/.stamps/class/%.stamp,$(CLASS_FILES))
-OCCUPATION_STAMPS := $(patsubst $(ROOT_DIR)/occupation/%.tsv,$(OUT_FULLTEXT)/.stamps/occupation/%.stamp,$(OCCUPATION_FILES))
 CLASS_EVAL_JSON := $(patsubst $(ROOT_DIR)/class/%.tsv,$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.json,$(CLASS_FILES))
 OCCUPATION_EVAL_JSON := $(patsubst $(ROOT_DIR)/occupation/%.tsv,$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.json,$(OCCUPATION_FILES))
 CLASS_EVAL_TSV  := $(patsubst $(ROOT_DIR)/class/%.tsv,$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.tsv,$(CLASS_FILES))
@@ -160,7 +158,10 @@ ENSEMBLE_LOADED := $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-$(LOCALE)/subjects
 CORE_MODEL     := $(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_core/$(ANNIF_STAMP)
 CORE_EVAL_JSON := $(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.json
 CORE_EVAL_TSV  := $(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_core.tsv
-FULLTEXT_STAMPS := $(OUT_FULLTEXT)/.stamps/core.stamp $(CLASS_STAMPS) $(OCCUPATION_STAMPS)
+# Train split files: the anchor outputs of split_jsonl (each run also writes the
+# matching -eval and -test splits)
+WORK_FULLTEXT_JSONL := $(WORK_FULLTEXT)/core.jsonl $(CLASS_JSONL) $(OCCUPATION_JSONL)
+FULLTEXT_SPLITS := $(patsubst $(WORK_FULLTEXT)/%.jsonl,$(OUT_FULLTEXT)/%-train.jsonl,$(WORK_FULLTEXT_JSONL))
 
 # Default (help) target
 default:
@@ -202,7 +203,7 @@ data:	vocab fulltext stats sankey
 
 vocab:	$(OUT_VOCAB)/core.nt $(UNCOVERED_VOCABS) $(CLASS_VOCABS) $(OCCUPATION_VOCABS)
 
-fulltext: $(FULLTEXT_STAMPS)
+fulltext: $(FULLTEXT_SPLITS)
 
 stats:	$(OUT_DIR)/stats.tsv
 
@@ -429,7 +430,6 @@ $(WORK_DIR)/uncovered/%.tsv: $(WORK_DIR)/uncovered/.split
 # Never auto-delete these chain intermediates: make would remove them after a
 # successful build, forcing an expensive rebuild. NB: .SECONDARY pattern rules need
 # make >= 4.3 (macOS ships 3.81), so they are listed by name.
-WORK_FULLTEXT_JSONL := $(WORK_FULLTEXT)/core.jsonl $(CLASS_JSONL) $(OCCUPATION_JSONL)
 .SECONDARY: $(UNCOVERED_TSVS) \
 	$(WORK_DIR)/vocab-class.nt $(WORK_DIR)/vocab-occupation.nt $(WORK_DIR)/vocab-all.nt \
 	$(WORK_FULLTEXT_JSONL)
@@ -473,15 +473,14 @@ $(WORK_FULLTEXT)/%.jsonl: $(WORK_DIR)/%.tsv $(WIKIPEDIA_TSV) | $(WORK_FULLTEXT)
 	mkdir -p $(dir $@)
 	LC_ALL=C join $< $(WIKIPEDIA_TSV) | cut -d' ' -f2- > $@
 
-# Train/eval/test splits: the .stamp targets carry the split recipe; the -train/-eval/
-# -test files are written as side effects, and downstream rules depend on the stamps
-# (not the split files) — a no-op "remade" jsonl would otherwise retrain every run
-$(OUT_FULLTEXT)/.stamps/%.stamp: $(WORK_FULLTEXT)/%.jsonl | $(OUT_FULLTEXT)
-	mkdir -p $(dir $@) $(OUT_FULLTEXT)/$(dir $*)
+# Train/eval/test splits: a multi-target pattern rule — one split_jsonl run builds
+# all three files, and make treats them as one unit (re-split when any is missing)
+$(OUT_FULLTEXT)/%-train.jsonl $(OUT_FULLTEXT)/%-eval.jsonl $(OUT_FULLTEXT)/%-test.jsonl: \
+		$(WORK_FULLTEXT)/%.jsonl
+	mkdir -p $(dir $@)
 	$(call split_jsonl,$<,$(OUT_FULLTEXT)/$*)
-	touch $@
 
-$(OUT_DIR)/stats.tsv: $(FULLTEXT_STAMPS) $(UNCOVERED_LISTS) | $(OUT_DIR)
+$(OUT_DIR)/stats.tsv: $(FULLTEXT_SPLITS) $(UNCOVERED_LISTS) | $(OUT_DIR)
 	$(PYTHON) stats.py $(OUT_DIR) $(SOURCE_DIR) $(WORK_DIR)/$(LOCALE)wiki_unmapped.jsonl $(UNCOVERED_LISTS) > $@
 
 $(OUT_DIR)/sankey.txt: $(OUT_DIR)/stats.tsv | $(OUT_DIR)
@@ -635,33 +634,33 @@ $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-all-$(LOCALE)/subjects.ttl: $(WORK_DIR)/voc
 # Trained projects: $(ANNIF_MODELS)/<project_id>/ (model files written by Annif). NB:
 # these depend on the .stamp targets (not the split .jsonl files, which the split
 # recipe writes as side effects) — a no-op "remade" jsonl would retrain on every run
-$(CORE_MODEL): $(CORE_LOADED) $(OUT_FULLTEXT)/.stamps/core.stamp | $(ANNIF_PROJECTS)
+$(CORE_MODEL): $(CORE_LOADED) $(OUT_FULLTEXT)/core-train.jsonl | $(ANNIF_PROJECTS)
 	$(call annif_train,$(OUT_FULLTEXT)/core-train.jsonl)
 
-$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_class_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/.stamps/class/%.stamp | $(ANNIF_PROJECTS)
+$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_class_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-class-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/class/%-train.jsonl | $(ANNIF_PROJECTS)
 	$(call annif_train,$(OUT_FULLTEXT)/class/$*-train.jsonl)
 
-$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/.stamps/occupation/%.stamp | $(ANNIF_PROJECTS)
+$(ANNIF_MODELS)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%/$(ANNIF_STAMP): $(ANNIF_VOCABS)/wikicore-$(RUN_DATE)-occupation-%-$(LOCALE)/subjects.ttl $(OUT_FULLTEXT)/occupation/%-train.jsonl | $(ANNIF_PROJECTS)
 	$(call annif_train,$(OUT_FULLTEXT)/occupation/$*-train.jsonl)
 
 # Evaluated projects: $(ANNIF_EVAL)/<project_id>.json
-$(CORE_EVAL_JSON): $(OUT_FULLTEXT)/.stamps/core.stamp | $(ANNIF_EVAL)
+$(CORE_EVAL_JSON): $(OUT_FULLTEXT)/core-test.jsonl | $(ANNIF_EVAL)
 	$(call annif_eval)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.json: $(OUT_FULLTEXT)/.stamps/class/%.stamp | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.json: $(OUT_FULLTEXT)/class/%-test.jsonl | $(ANNIF_EVAL)
 	$(call annif_eval)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.json: $(OUT_FULLTEXT)/.stamps/occupation/%.stamp | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.json: $(OUT_FULLTEXT)/occupation/%-test.jsonl | $(ANNIF_EVAL)
 	$(call annif_eval)
 
 # Optimized projects: $(ANNIF_EVAL)/<project_id>.tsv
-$(CORE_EVAL_TSV): $(OUT_FULLTEXT)/.stamps/core.stamp | $(ANNIF_EVAL)
+$(CORE_EVAL_TSV): $(OUT_FULLTEXT)/core-test.jsonl | $(ANNIF_EVAL)
 	$(call annif_optimize)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.tsv: $(OUT_FULLTEXT)/.stamps/class/%.stamp | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_class_%.tsv: $(OUT_FULLTEXT)/class/%-test.jsonl | $(ANNIF_EVAL)
 	$(call annif_optimize)
 
-$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.tsv: $(OUT_FULLTEXT)/.stamps/occupation/%.stamp | $(ANNIF_EVAL)
+$(ANNIF_EVAL)/wikicore_$(LOCALE)_$(BACKEND)_occupation_%.tsv: $(OUT_FULLTEXT)/occupation/%-test.jsonl | $(ANNIF_EVAL)
 	$(call annif_optimize)
 
 $(WORK_DIR) $(WORK_DIR)/class $(WORK_DIR)/occupation $(WORK_DIR)/uncovered \
